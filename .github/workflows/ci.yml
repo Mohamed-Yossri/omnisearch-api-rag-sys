@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ruff
+        run: pip install ruff==0.8.4
+
+      - name: Lint
+        run: ruff check backend frontend
+
+      - name: Byte-compile sources
+        run: python -m compileall -q backend/app frontend/app.py
+
+      - name: Validate docker-compose
+        run: docker compose config --quiet
