@@ -1,0 +1,8 @@
+line-length = 100
+
+[lint]
+select = ["E", "F", "W", "I"]
+ignore = ["E501"]  # line length is enforced by the formatter, not the linter
+
+[lint.isort]
+known-first-party = ["app"]

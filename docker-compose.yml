@@ -1,0 +1,148 @@
+# OmniSearch API — full microservices stack
+# NOTE on internet quota: the heavy one-time downloads are the Ollama image
+# (~1.5 GB) and the llama3:8b model (~4.7 GB, pulled once by the `ollama-init`
+# service into the `ollama_data` volume). Everything else is < 1.5 GB combined.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: omni-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-omnisearch}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omnisearch}
+      POSTGRES_DB: ${POSTGRES_DB:-omnisearch}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnisearch} -d ${POSTGRES_DB:-omnisearch}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: omni-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: omni-qdrant
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+    # Qdrant's image ships no curl/wget, so we don't gate on a healthcheck here.
+    # The app layer retries Qdrant connections on startup (see qdrant_store.py).
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: omni-ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    # Pass the host NVIDIA GPU into the container. Requires Docker Desktop with
+    # the WSL2 backend + NVIDIA driver (you have 552.22). With only 4 GB VRAM,
+    # llama3:8b is partially offloaded (remaining layers run on CPU).
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  # One-shot: pulls the LLM into the shared ollama volume, then exits.
+  # ~4.7 GB download — happens only once; the volume keeps it across restarts.
+  ollama-init:
+    image: ollama/ollama:latest
+    container_name: omni-ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["/bin/ollama"]
+    command: ["pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+    restart: "no"
+
+  backend:
+    build: ./backend
+    image: omnisearch-backend:latest
+    container_name: omni-backend
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "8000:8000"
+    volumes:
+      - uploads:/data/uploads
+      - model_cache:/data/models
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+      ollama-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    # Same image/context as `backend`; the second build is fully cache-hit
+    # (no extra download/compile) and avoids a registry pull attempt.
+    build: ./backend
+    image: omnisearch-backend:latest
+    container_name: omni-worker
+    command: ["celery", "-A", "app.celery_app", "worker", "--loglevel=info", "--concurrency=2"]
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - uploads:/data/uploads
+      - model_cache:/data/models
+    depends_on:
+      backend:
+        condition: service_started
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    image: omnisearch-frontend:latest
+    container_name: omni-frontend
+    environment:
+      API_URL: http://backend:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  qdrant_data:
+  ollama_data:
+  uploads:
+  model_cache:

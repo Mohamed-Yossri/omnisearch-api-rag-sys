@@ -1,0 +1,12 @@
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.pytest_cache/
+**/.mypy_cache/
+.git/
+.gitignore
+.env
+*.md
+.venv/
+venv/
+data/
